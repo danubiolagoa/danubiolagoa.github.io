@@ -8,7 +8,7 @@ document.addEventListener('DOMContentLoaded', function() {
     // Load translations
     async function loadTranslations() {
         try {
-            const response = await fetch('translations.json');
+            const response = await fetch('translations.json?v=20261204', { cache: 'no-cache' });
             translations = await response.json();
             applyTranslations();
         } catch (error) {
