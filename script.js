@@ -173,7 +173,7 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     });
 
-    // Typing Effect
+    // Typing Effect (pauses when tab is hidden or hero is offscreen)
     class TypeWriter {
         constructor(element, words, wait = 3000) {
             this.element = element;
@@ -181,13 +181,16 @@ document.addEventListener('DOMContentLoaded', function() {
             this.txt = '';
             this.wordIndex = 0;
             this.wait = parseInt(wait, 10);
-            this.type();
             this.isDeleting = false;
+            this.isPaused = false;
+            this.timerId = null;
+            this.type();
         }
 
         type() {
+            if (this.isPaused) return;
             if (!this.words || this.words.length === 0) {
-                setTimeout(() => this.type(), 500);
+                this.timerId = setTimeout(() => this.type(), 500);
                 return;
             }
             const current = this.wordIndex % this.words.length;
@@ -216,7 +219,21 @@ document.addEventListener('DOMContentLoaded', function() {
                 typeSpeed = 500;
             }
 
-            setTimeout(() => this.type(), typeSpeed);
+            this.timerId = setTimeout(() => this.type(), typeSpeed);
+        }
+
+        pause() {
+            this.isPaused = true;
+            if (this.timerId) {
+                clearTimeout(this.timerId);
+                this.timerId = null;
+            }
+        }
+
+        resume() {
+            if (!this.isPaused) return;
+            this.isPaused = false;
+            this.type();
         }
 
         updateWords(newWords) {
@@ -231,6 +248,26 @@ document.addEventListener('DOMContentLoaded', function() {
     if (typingText) {
         twInstance = new TypeWriter(typingText, []);
         // initial words will be loaded by applyTranslations -> updateWords
+
+        let isHeroVisible = true;
+        const syncTypeWriterState = () => {
+            if (document.hidden || !isHeroVisible) {
+                twInstance.pause();
+            } else {
+                twInstance.resume();
+            }
+        };
+
+        document.addEventListener('visibilitychange', syncTypeWriterState);
+
+        const heroSection = document.querySelector('.hero');
+        if (heroSection) {
+            const heroObserver = new IntersectionObserver((entries) => {
+                isHeroVisible = entries[0].isIntersecting;
+                syncTypeWriterState();
+            }, { threshold: 0.05 });
+            heroObserver.observe(heroSection);
+        }
     }
 
     // Intersection Observer for animations
@@ -239,10 +276,11 @@ document.addEventListener('DOMContentLoaded', function() {
         rootMargin: '0px 0px -100px 0px'
     };
 
-    const observer = new IntersectionObserver(function(entries) {
+    const observer = new IntersectionObserver(function(entries, obs) {
         entries.forEach(entry => {
             if (entry.isIntersecting) {
                 entry.target.classList.add('active');
+                obs.unobserve(entry.target);
             }
         });
     }, observerOptions);
@@ -253,58 +291,80 @@ document.addEventListener('DOMContentLoaded', function() {
         observer.observe(el);
     });
 
-    // Header scroll effect
+    // Header scroll effect (passive + class toggle)
     const header = document.querySelector('.header');
-    let lastScroll = 0;
+    if (header) {
+        let isScrolled = false;
+        const updateHeader = () => {
+            const shouldBeScrolled = window.scrollY > 100;
+            if (shouldBeScrolled !== isScrolled) {
+                isScrolled = shouldBeScrolled;
+                header.classList.toggle('header--scrolled', isScrolled);
+            }
+        };
+        updateHeader();
+        window.addEventListener('scroll', updateHeader, { passive: true });
+    }
 
-    window.addEventListener('scroll', function() {
-        const currentScroll = window.pageYOffset;
-        
-        if (currentScroll > 100) {
-            header.style.background = 'rgba(15, 23, 42, 0.95)';
-        } else {
-            header.style.background = 'rgba(15, 23, 42, 0.9)';
-        }
-
-        lastScroll = currentScroll;
-    });
-
-    // Active navigation link
+    // Active navigation link via IntersectionObserver (avoids layout thrashing on scroll)
     const sections = document.querySelectorAll('section[id]');
     const navLinks = document.querySelectorAll('.nav-link');
 
-    window.addEventListener('scroll', function() {
-        let current = '';
-        
-        sections.forEach(section => {
-            const sectionTop = section.offsetTop;
-            const sectionHeight = section.clientHeight;
-            
-            if (pageYOffset >= sectionTop - 200) {
-                current = section.getAttribute('id');
-            }
+    if (sections.length && navLinks.length) {
+        const navObserver = new IntersectionObserver((entries) => {
+            entries.forEach(entry => {
+                if (entry.isIntersecting) {
+                    const id = entry.target.getAttribute('id');
+                    navLinks.forEach(link => {
+                        link.classList.toggle('active', link.getAttribute('href') === '#' + id);
+                    });
+                }
+            });
+        }, {
+            rootMargin: '-25% 0px -65% 0px',
+            threshold: 0
         });
 
-        navLinks.forEach(link => {
-            link.classList.remove('active');
-            if (link.getAttribute('href') === '#' + current) {
-                link.classList.add('active');
-            }
-        });
-    });
+        sections.forEach(section => navObserver.observe(section));
+    }
 
-    // Form submission
+    // Form submission & accessible validation
     const contactForm = document.querySelector('.contact-form');
+    const formStatus = document.getElementById('form-status');
     
     if (contactForm) {
+        const formFields = contactForm.querySelectorAll('input[required], textarea[required]');
+        formFields.forEach(field => {
+            const syncValidity = () => {
+                if (field.matches(':user-invalid') || (!field.validity.valid && field.dataset.touched === 'true')) {
+                    field.setAttribute('aria-invalid', 'true');
+                } else {
+                    field.removeAttribute('aria-invalid');
+                }
+            };
+            field.addEventListener('blur', () => {
+                field.dataset.touched = 'true';
+                syncValidity();
+            });
+            field.addEventListener('input', syncValidity);
+        });
+
         contactForm.addEventListener('submit', function(e) {
             e.preventDefault();
             
             const btn = contactForm.querySelector('button[type="submit"]');
-            const originalText = btn.textContent;
+            const t = translations[currentLang] || {};
+            const originalText = t['contact.form.send'] || btn.textContent;
+            const sendingText = t['contact.form.sending'] || (currentLang === 'en' ? 'Sending...' : 'Enviando...');
+            const sentText = t['contact.form.sent'] || (currentLang === 'en' ? 'Message Sent!' : 'Mensagem Enviada!');
+            const errorText = t['contact.form.error'] || (currentLang === 'en' ? 'Failed to send' : 'Erro no envio');
             
-            btn.textContent = 'Enviando...';
+            btn.textContent = sendingText;
             btn.disabled = true;
+            if (formStatus) {
+                formStatus.textContent = sendingText;
+                formStatus.className = 'form-status';
+            }
 
             fetch(contactForm.action, {
                 method: 'POST',
@@ -315,18 +375,34 @@ document.addEventListener('DOMContentLoaded', function() {
             })
             .then(response => {
                 if (response.ok) {
-                    btn.textContent = 'Mensagem Enviada!';
+                    btn.textContent = sentText;
                     btn.style.background = '#22c55e';
+                    if (formStatus) {
+                        formStatus.textContent = sentText;
+                        formStatus.className = 'form-status is-success';
+                    }
                     contactForm.reset();
+                    formFields.forEach(f => {
+                        delete f.dataset.touched;
+                        f.removeAttribute('aria-invalid');
+                    });
                 } else {
-                    btn.textContent = 'Erro no envio';
+                    btn.textContent = errorText;
                     btn.style.background = '#ef4444';
+                    if (formStatus) {
+                        formStatus.textContent = errorText;
+                        formStatus.className = 'form-status is-error';
+                    }
                 }
             })
             .catch(error => {
                 console.error('Erro:', error);
-                btn.textContent = 'Erro no envio';
+                btn.textContent = errorText;
                 btn.style.background = '#ef4444';
+                if (formStatus) {
+                    formStatus.textContent = errorText;
+                    formStatus.className = 'form-status is-error';
+                }
             })
             .finally(() => {
                 setTimeout(() => {
@@ -341,7 +417,7 @@ document.addEventListener('DOMContentLoaded', function() {
     // Skill bars animation
     const skillBars = document.querySelectorAll('.skill-card');
     
-    const skillObserver = new IntersectionObserver(function(entries) {
+    const skillObserver = new IntersectionObserver(function(entries, obs) {
         entries.forEach(entry => {
             if (entry.isIntersecting) {
                 const progressBar = entry.target.querySelector('.skill-progress');
@@ -352,6 +428,7 @@ document.addEventListener('DOMContentLoaded', function() {
                         progressBar.style.width = width;
                     }, 100);
                 }
+                obs.unobserve(entry.target);
             }
         });
     }, { threshold: 0.5 });
@@ -363,8 +440,10 @@ document.addEventListener('DOMContentLoaded', function() {
     // Smooth scroll for anchor links
     document.querySelectorAll('a[href^="#"]').forEach(anchor => {
         anchor.addEventListener('click', function(e) {
+            const href = this.getAttribute('href');
             e.preventDefault();
-            const target = document.querySelector(this.getAttribute('href'));
+            if (!href || href === '#') return;
+            const target = document.querySelector(href);
             if (target) {
                 target.scrollIntoView({
                     behavior: 'smooth',
@@ -374,36 +453,50 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     });
 
-    // Add parallax effect to hero
-    window.addEventListener('scroll', function() {
-        const scrolled = window.pageYOffset;
+    // Parallax fallback only when CSS Scroll-Driven Animations are not supported
+    if (!CSS.supports('animation-timeline', 'scroll()')) {
         const hero = document.querySelector('.hero');
-        
-        if (hero && scrolled < window.innerHeight) {
-            hero.style.backgroundPositionY = scrolled * 0.5 + 'px';
+        if (hero) {
+            let parallaxTicking = false;
+            window.addEventListener('scroll', function() {
+                if (parallaxTicking) return;
+                parallaxTicking = true;
+                requestAnimationFrame(() => {
+                    const scrolled = window.scrollY;
+                    if (scrolled < window.innerHeight) {
+                        hero.style.backgroundPositionY = scrolled * 0.5 + 'px';
+                    }
+                    parallaxTicking = false;
+                });
+            }, { passive: true });
         }
-    });
+    }
 
-    // Contact Mini-Cards Animation
+    // Contact Mini-Cards Animation (single shared IntersectionObserver)
     const contactCards = document.querySelectorAll('.contact-mini-card');
-    contactCards.forEach((card, index) => {
-        card.style.opacity = '0';
-        card.style.transform = 'translateX(-20px)';
-        card.style.transition = 'all 0.5s ease forwards';
-        
-        const observer = new IntersectionObserver((entries) => {
+    if (contactCards.length) {
+        const cardIndices = new WeakMap();
+        const contactObserver = new IntersectionObserver((entries, obs) => {
             entries.forEach(entry => {
                 if (entry.isIntersecting) {
+                    const index = cardIndices.get(entry.target) || 0;
                     setTimeout(() => {
-                        card.style.opacity = '1';
-                        card.style.transform = 'translateX(0)';
+                        entry.target.style.opacity = '1';
+                        entry.target.style.transform = 'translateX(0)';
                     }, index * 150);
+                    obs.unobserve(entry.target);
                 }
             });
         }, { threshold: 0.1 });
-        
-        observer.observe(card);
-    });
+
+        contactCards.forEach((card, index) => {
+            card.style.opacity = '0';
+            card.style.transform = 'translateX(-20px)';
+            card.style.transition = 'all 0.5s ease forwards';
+            cardIndices.set(card, index);
+            contactObserver.observe(card);
+        });
+    }
 
     // ID Card 3D Effect with Glare
     const card = document.getElementById('id-card');
@@ -707,6 +800,14 @@ document.addEventListener('DOMContentLoaded', function() {
     const closeBtn = document.querySelector(".modal-close");
 
     if (modal && modalImg) {
+        const closeModal = () => {
+            if (typeof modal.close === 'function' && modal.open) {
+                modal.close();
+            } else {
+                modal.removeAttribute('open');
+            }
+        };
+
         // Add click event to all project and certificate cards
         const cards = document.querySelectorAll('.project-card, .certificate-card');
         cards.forEach(card => {
@@ -716,35 +817,27 @@ document.addEventListener('DOMContentLoaded', function() {
                 
                 const img = this.querySelector('img');
                 if (img) {
-                    modal.style.display = "flex"; // Changed to flex for centering
                     modalImg.src = img.src;
-                    captionText.innerHTML = img.alt || "Visualização";
-                    document.body.style.overflow = 'hidden'; // Prevent scrolling
+                    modalImg.alt = img.alt || "Visualização";
+                    captionText.textContent = img.alt || "Visualização";
+                    if (typeof modal.showModal === 'function') {
+                        modal.showModal();
+                    } else {
+                        modal.setAttribute('open', '');
+                    }
                 }
             });
         });
 
         // Close button
         if (closeBtn) {
-            closeBtn.onclick = function() {
-                modal.style.display = "none";
-                document.body.style.overflow = 'auto';
-            }
+            closeBtn.addEventListener('click', closeModal);
         }
 
-        // Click outside image
-        modal.onclick = function(event) {
+        // Light dismiss fallback when clicking backdrop/dialog outside content
+        modal.addEventListener('click', function(event) {
             if (event.target === modal) {
-                modal.style.display = "none";
-                document.body.style.overflow = 'auto';
-            }
-        }
-
-        // Escape key
-        document.addEventListener('keydown', function(event) {
-            if (event.key === "Escape" && modal.style.display !== "none") {
-                modal.style.display = "none";
-                document.body.style.overflow = 'auto';
+                closeModal();
             }
         });
     } else {
@@ -769,23 +862,36 @@ document.addEventListener('DOMContentLoaded', function() {
         // Remove existing toast if present
         const existingToast = document.querySelector('.toast-notification');
         if (existingToast) {
+            if (typeof existingToast.hidePopover === 'function' && existingToast.matches(':popover-open')) {
+                existingToast.hidePopover();
+            }
             existingToast.remove();
         }
 
         const toast = document.createElement('div');
         toast.className = 'toast-notification';
+        toast.setAttribute('popover', 'manual');
+        toast.setAttribute('role', 'status');
+        toast.setAttribute('aria-live', 'polite');
         toast.textContent = message;
         document.body.appendChild(toast);
 
+        if (typeof toast.showPopover === 'function') {
+            toast.showPopover();
+        }
+
         // Slide in and then slide out
-        setTimeout(() => {
+        requestAnimationFrame(() => {
             toast.classList.add('show');
-        }, 10);
+        });
 
         setTimeout(() => {
             toast.classList.remove('show');
             toast.classList.add('hide');
             setTimeout(() => {
+                if (typeof toast.hidePopover === 'function' && toast.matches(':popover-open')) {
+                    toast.hidePopover();
+                }
                 toast.remove();
             }, 300);
         }, 3000);
